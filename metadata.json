@@ -1,0 +1,6 @@
+{
+  "name": "Апекс Дрифт",
+  "description": "Трехмерная аркадная игра про гонки с дрифтом: три живописные трассы, четыре спорткара, комбо-система, зоны клиппинга, нитро и заезды с соперниками.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
