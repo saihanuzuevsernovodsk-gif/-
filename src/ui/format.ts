@@ -13,3 +13,16 @@ export function formatScore(value: number): string {
 export function formatPlace(position: number): string {
   return `${position}-е место`;
 }
+
+export function formatMoney(value: number): string {
+  return `${Math.round(value).toLocaleString('ru-RU')} $`;
+}
+
+export function formatRp(value: number): string {
+  return `${Math.round(value).toLocaleString('ru-RU')} RP`;
+}
+
+export function formatSignedRp(delta: number): string {
+  const n = Math.round(delta);
+  return `${n >= 0 ? '+' : ''}${n.toLocaleString('ru-RU')} RP`;
+}

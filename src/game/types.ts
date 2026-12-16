@@ -178,6 +178,99 @@ export interface StandingEntry {
   driftScore: number;
 }
 
+export type CarUpgradeKey =
+  | 'engine'
+  | 'turbo'
+  | 'ecu'
+  | 'transmission'
+  | 'suspension'
+  | 'tires'
+  | 'weight'
+  | 'nitro';
+
+export type UpgradeLevel = 0 | 1 | 2 | 3 | 4;
+
+export type CarUpgrades = Record<CarUpgradeKey, UpgradeLevel>;
+
+export type CarClass = 'C' | 'B' | 'A' | 'S' | 'S+' | 'X';
+
+export interface ComputedCarPerf {
+  powerHp: number;
+  torqueNm: number;
+  weightKg: number;
+  boostBar: number;
+  zeroToHundred: number;
+  topSpeedKmh: number;
+  rating: number;
+  carClass: CarClass;
+  isTurbo: boolean;
+  rideDrop: number;
+  rollStiffness: number;
+  maxSafeSlipBonus: number;
+  nitroPowerMult: number;
+  nitroDrainMult: number;
+  popcornBonus: number;
+  maxGears: number;
+  totalLevels: number;
+  maxTotalLevels: number;
+  stats: {
+    speed: number;
+    accel: number;
+    drift: number;
+    handling: number;
+  };
+  baseStats: {
+    speed: number;
+    accel: number;
+    drift: number;
+    handling: number;
+  };
+  physics: CarSpec['physics'];
+}
+
+export interface CheatState {
+  infiniteNitro: boolean;
+  speedMultiplier: number; // 1 | 1.25 | 1.5 | 2 | 2.5
+  driftScoreMult: number; // 1 | 2 | 5 | 10
+  godCombo: boolean;
+  noWallSlow: boolean;
+  freezeRivals: boolean;
+  slowMotion: boolean;
+  autoDrift: boolean;
+  freeUpgrades: boolean;
+}
+
+export interface RunHistoryEntry {
+  id: string;
+  trackId: TrackId;
+  mode: GameMode;
+  carId: CarId;
+  driftScore: number;
+  raceTime: number;
+  position: number;
+  rank: DriftRank;
+  rpDelta: number;
+  creditsEarned: number;
+  cheated: boolean;
+  timestamp: number;
+}
+
+export interface RaceRewardSummary {
+  creditsEarned: number;
+  rpDelta: number;
+  cheated: boolean;
+  isNewBestScore: boolean;
+  isNewBestTime: boolean;
+}
+
+export interface PlayerStats {
+  races: number;
+  wins: number;
+  totalDrift: number;
+  bestCombo: number;
+  bestScore: number;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   mode: GameMode;
@@ -208,6 +301,7 @@ export interface HudSnapshot {
   rank: DriftRank;
   isNewBestScore: boolean;
   isNewBestTime: boolean;
+  lastReward: RaceRewardSummary | null;
 }
 
 export interface TrackRecord {
@@ -217,10 +311,14 @@ export interface TrackRecord {
 }
 
 export interface SavedState {
+  playerName: string;
+  credits: number;
+  ratingPoints: number;
   trackId: TrackId;
   carId: CarId;
   paintId: string;
   tuning: CarTuning;
+  upgradesByCar: Record<CarId, CarUpgrades>;
   mode: GameMode;
   cameraMode: CameraMode;
   muted: boolean;
@@ -230,6 +328,8 @@ export interface SavedState {
   touchScheme: TouchControlScheme;
   autoThrottle: boolean;
   records: Record<TrackId, TrackRecord>;
+  stats: PlayerStats;
+  runHistory: RunHistoryEntry[];
 }
 
 export interface InputState {

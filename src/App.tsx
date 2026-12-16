@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCarSpec, getTrackConfig } from './game/catalog';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CAR_SPECS, getCarSpec, getTrackConfig } from './game/catalog';
 import { DriftGameEngine } from './game/engine';
 import { MUSIC_TRACKS } from './game/music';
+import { buildGlobalLeaderboard, computeRaceRewards } from './game/ranking';
 import {
   isLikelyTouchDevice,
   loadSavedState,
@@ -12,15 +13,30 @@ import type {
   CameraMode,
   CarId,
   CarTuning,
+  CarUpgradeKey,
+  CarUpgrades,
+  CheatState,
   GameMode,
   GraphicsQuality,
   HudSnapshot,
   InputState,
+  RunHistoryEntry,
   SavedState,
   TouchControlScheme,
   TrackConfig,
   TrackId,
+  UpgradeLevel,
 } from './game/types';
+import {
+  computeUpgradedCar,
+  countActiveCheats,
+  createDefaultCheats,
+  createEmptyUpgrades,
+  createMaxUpgrades,
+  getUpgradeCost,
+} from './game/upgrades';
+import { CheatModal } from './ui/CheatModal';
+import { LeaderboardModal } from './ui/LeaderboardModal';
 import { MenuOverlay } from './ui/MenuOverlay';
 import { FinishModal, PauseModal, WebGlFallback } from './ui/Overlays';
 import { RaceHud } from './ui/RaceHud';
@@ -57,6 +73,7 @@ const INITIAL_HUD: HudSnapshot = {
   rank: 'C',
   isNewBestScore: false,
   isNewBestTime: false,
+  lastReward: null,
 };
 
 export default function App() {
@@ -79,6 +96,12 @@ export default function App() {
   const [minimapPath, setMinimapPath] = useState('');
   const [activeTrack, setActiveTrack] = useState<TrackConfig>(() => getTrackConfig(saved.trackId));
   const [contextError, setContextError] = useState(false);
+
+  const [cheats, setCheats] = useState<CheatState>(() => createDefaultCheats());
+  const cheatsRef = useRef(cheats);
+  cheatsRef.current = cheats;
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [cheatOpen, setCheatOpen] = useState(false);
 
   const commitSaved = useCallback((updater: (prev: SavedState) => SavedState) => {
     setSaved((prev) => {
@@ -108,6 +131,33 @@ export default function App() {
     };
   }, []);
 
+  // Hotkeys for cheat menu (F9 / ~) and Escape precedence over engine pause toggle
+  useEffect(() => {
+    const onKeyCapture = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target !== null &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if ((e.code === 'F9' || e.code === 'Backquote') && !inEditable) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setCheatOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.code === 'Escape' && (cheatOpen || leaderboardOpen)) {
+        if (inEditable) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (cheatOpen) setCheatOpen(false);
+        else setLeaderboardOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyCapture, true);
+    return () => window.removeEventListener('keydown', onKeyCapture, true);
+  }, [cheatOpen, leaderboardOpen]);
+
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
@@ -121,6 +171,7 @@ export default function App() {
           carId: init.carId,
           paintId: init.paintId,
           tuning: init.tuning,
+          upgrades: init.upgradesByCar[init.carId] ?? createEmptyUpgrades(),
           mode: init.mode,
           cameraMode: init.cameraMode,
           muted: init.muted,
@@ -135,7 +186,18 @@ export default function App() {
             setMinimapPath(path);
             setActiveTrack(track);
           },
-          onRaceComplete: ({ trackId, mode, driftScore, raceTime, rank }) => {
+          onRaceComplete: ({
+            trackId,
+            mode,
+            carId,
+            driftScore,
+            bestCombo,
+            clipsHit,
+            raceTime,
+            position,
+            rank,
+            cheated,
+          }) => {
             const currentRec = savedRef.current.records[trackId];
             const res = updateTrackRecord(
               currentRec,
@@ -143,11 +205,48 @@ export default function App() {
               mode === 'race' ? raceTime : null,
               rank,
             );
+            const rewards = computeRaceRewards({
+              mode,
+              position,
+              driftScore,
+              rank,
+              clipsHit,
+              isNewBestScore: res.isNewBestScore,
+              isNewBestTime: res.isNewBestTime,
+              cheated,
+            });
+            const entry: RunHistoryEntry = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              trackId,
+              mode,
+              carId,
+              driftScore: Math.round(driftScore),
+              raceTime,
+              position,
+              rank,
+              rpDelta: rewards.rpDelta,
+              creditsEarned: rewards.creditsEarned,
+              cheated,
+              timestamp: Date.now(),
+            };
             commitSaved((prev) => ({
               ...prev,
+              credits: Math.min(99_999_999, prev.credits + rewards.creditsEarned),
+              ratingPoints: Math.max(0, Math.min(99_999, prev.ratingPoints + rewards.rpDelta)),
               records: { ...prev.records, [trackId]: res.next },
+              stats: {
+                races: prev.stats.races + 1,
+                wins: prev.stats.wins + (mode === 'race' && position === 1 ? 1 : 0),
+                totalDrift: prev.stats.totalDrift + Math.round(driftScore),
+                bestCombo: Math.max(prev.stats.bestCombo, Math.round(bestCombo)),
+                bestScore: Math.max(prev.stats.bestScore, Math.round(driftScore)),
+              },
+              runHistory: [entry, ...prev.runHistory].slice(0, 20),
             }));
             return {
+              creditsEarned: rewards.creditsEarned,
+              rpDelta: rewards.rpDelta,
+              cheated,
               isNewBestScore: res.isNewBestScore,
               isNewBestTime: res.isNewBestTime,
             };
@@ -190,8 +289,9 @@ export default function App() {
         spoilerStyle: 'stock',
         underglowId: savedRef.current.tuning.underglowId,
       };
+      const nextUpgrades = savedRef.current.upgradesByCar[carId] ?? createEmptyUpgrades();
       commitSaved((prev) => ({ ...prev, carId, paintId: nextPaint, tuning: nextTuning }));
-      engineRef.current?.setCar(carId, nextPaint, nextTuning);
+      engineRef.current?.setCar(carId, nextPaint, nextTuning, nextUpgrades);
     },
     [commitSaved],
   );
@@ -212,6 +312,84 @@ export default function App() {
     },
     [commitSaved],
   );
+
+  const handleBuyUpgrade = useCallback((key: CarUpgradeKey) => {
+    const prev = savedRef.current;
+    const up = prev.upgradesByCar[prev.carId] ?? createEmptyUpgrades();
+    const cost = getUpgradeCost(key, up[key], cheatsRef.current.freeUpgrades);
+    if (cost === null || prev.credits < cost) return;
+    const nextUpgrades: CarUpgrades = { ...up, [key]: (up[key] + 1) as UpgradeLevel };
+    const nextState: SavedState = {
+      ...prev,
+      credits: prev.credits - cost,
+      upgradesByCar: { ...prev.upgradesByCar, [prev.carId]: nextUpgrades },
+    };
+    savedRef.current = nextState;
+    persistSavedState(nextState);
+    setSaved(nextState);
+    engineRef.current?.setUpgrades(nextUpgrades, true);
+  }, []);
+
+  const handleRenamePlayer = useCallback(
+    (name: string) => {
+      const clean = name.trim().slice(0, 18);
+      if (!clean) return;
+      commitSaved((prev) => ({ ...prev, playerName: clean }));
+    },
+    [commitSaved],
+  );
+
+  const handleUpdateCheats = useCallback((patch: Partial<CheatState>) => {
+    const next: CheatState = { ...cheatsRef.current, ...patch };
+    cheatsRef.current = next;
+    setCheats(next);
+    engineRef.current?.setCheats(next);
+  }, []);
+
+  const handleResetCheats = useCallback(() => {
+    const next = createDefaultCheats();
+    cheatsRef.current = next;
+    setCheats(next);
+    engineRef.current?.setCheats(next);
+  }, []);
+
+  const handleAddCredits = useCallback(
+    (amount: number) => {
+      commitSaved((prev) => ({
+        ...prev,
+        credits: Math.max(0, Math.min(99_999_999, prev.credits + Math.round(amount))),
+      }));
+    },
+    [commitSaved],
+  );
+
+  const handleAddRating = useCallback(
+    (amount: number) => {
+      commitSaved((prev) => ({
+        ...prev,
+        ratingPoints: Math.max(0, Math.min(99_999, prev.ratingPoints + Math.round(amount))),
+      }));
+    },
+    [commitSaved],
+  );
+
+  const handleMaxCurrentCar = useCallback(() => {
+    const maxed = createMaxUpgrades();
+    commitSaved((prev) => ({
+      ...prev,
+      upgradesByCar: { ...prev.upgradesByCar, [prev.carId]: maxed },
+    }));
+    engineRef.current?.setUpgrades(maxed, true);
+  }, [commitSaved]);
+
+  const handleMaxAllCars = useCallback(() => {
+    const allMax = {} as Record<CarId, CarUpgrades>;
+    for (const spec of CAR_SPECS) {
+      allMax[spec.id] = createMaxUpgrades();
+    }
+    commitSaved((prev) => ({ ...prev, upgradesByCar: allMax }));
+    engineRef.current?.setUpgrades(createMaxUpgrades(), true);
+  }, [commitSaved]);
 
   const handleSelectMode = useCallback(
     (mode: GameMode) => {
@@ -290,6 +468,13 @@ export default function App() {
 
   const showTouchControls = touchOverride ?? detectedTouch;
   const activeCar = getCarSpec(saved.carId);
+  const activeUpgrades = saved.upgradesByCar[saved.carId] ?? createEmptyUpgrades();
+  const activePerf = useMemo(
+    () => computeUpgradedCar(activeCar, activeUpgrades),
+    [activeCar, activeUpgrades],
+  );
+  const activeCheatCount = useMemo(() => countActiveCheats(cheats), [cheats]);
+  const playerRank = useMemo(() => buildGlobalLeaderboard(saved).playerRank, [saved]);
 
   return (
     <main
@@ -317,10 +502,18 @@ export default function App() {
           canFullscreen={canFullscreen}
           isFullscreen={isFullscreen}
           record={saved.records[saved.trackId] ?? { bestDriftScore: 0, bestRaceTime: null, bestRank: null }}
+          credits={saved.credits}
+          ratingPoints={saved.ratingPoints}
+          playerRank={playerRank}
+          upgrades={activeUpgrades}
+          perf={activePerf}
+          freeUpgrades={cheats.freeUpgrades}
+          activeCheatCount={activeCheatCount}
           onSelectTrack={handleSelectTrack}
           onSelectCar={handleSelectCar}
           onSelectPaint={handleSelectPaint}
           onUpdateTuning={handleUpdateTuning}
+          onBuyUpgrade={handleBuyUpgrade}
           onSelectMode={handleSelectMode}
           onSelectTouchScheme={handleSelectTouchScheme}
           onToggleAutoThrottle={handleToggleAutoThrottle}
@@ -328,6 +521,8 @@ export default function App() {
           onToggleMusic={handleToggleMusic}
           onStepMusicTrack={handleStepMusicTrack}
           onToggleFullscreen={handleToggleFullscreen}
+          onOpenLeaderboard={() => setLeaderboardOpen(true)}
+          onOpenCheats={() => setCheatOpen(true)}
           onStart={() => engineRef.current?.startRace()}
         />
       )}
@@ -361,6 +556,7 @@ export default function App() {
           showTouchControls={showTouchControls}
           touchScheme={saved.touchScheme}
           autoThrottle={saved.autoThrottle}
+          activeCheatCount={activeCheatCount}
           onResume={() => engineRef.current?.resume()}
           onRestart={() => engineRef.current?.restart()}
           onToggleCamera={handleToggleCamera}
@@ -368,6 +564,7 @@ export default function App() {
           onToggleMusic={handleToggleMusic}
           onStepMusicTrack={handleStepMusicTrack}
           onToggleGraphics={handleToggleGraphics}
+          onOpenCheats={() => setCheatOpen(true)}
           onSelectTouchScheme={handleSelectTouchScheme}
           onToggleAutoThrottle={handleToggleAutoThrottle}
           onToggleTouchControls={() => setTouchOverride((prev) => !(prev ?? detectedTouch))}
@@ -381,7 +578,38 @@ export default function App() {
           track={activeTrack}
           carName={activeCar.name}
           onRestart={() => engineRef.current?.restart()}
+          onOpenLeaderboard={() => setLeaderboardOpen(true)}
           onMenu={() => engineRef.current?.returnToMenu()}
+        />
+      )}
+
+      {!contextError && leaderboardOpen && (
+        <LeaderboardModal
+          saved={saved}
+          initialTrackId={saved.trackId}
+          onRenamePlayer={handleRenamePlayer}
+          onClose={() => setLeaderboardOpen(false)}
+        />
+      )}
+
+      {!contextError && cheatOpen && (
+        <CheatModal
+          cheats={cheats}
+          inRace={hud.phase === 'racing' || hud.phase === 'paused'}
+          carName={activeCar.shortName}
+          onUpdateCheats={handleUpdateCheats}
+          onResetCheats={handleResetCheats}
+          onAddCredits={handleAddCredits}
+          onAddRating={handleAddRating}
+          onMaxCurrentCar={handleMaxCurrentCar}
+          onMaxAllCars={handleMaxAllCars}
+          onBoostForward={() => engineRef.current?.cheatBoostForward(150)}
+          onAddDriftScore={() => engineRef.current?.cheatAddDrift(10000)}
+          onInstantWin={() => {
+            setCheatOpen(false);
+            engineRef.current?.cheatInstantWin();
+          }}
+          onClose={() => setCheatOpen(false)}
         />
       )}
     </main>

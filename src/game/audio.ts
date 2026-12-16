@@ -483,6 +483,11 @@ export class DriftAudio {
     this.playTone(783.99, 783.99, 0.4, 'triangle', 0.26, 0.24);
   }
 
+  playUpgrade(): void {
+    this.playTone(440, 587.33, 0.08, 'triangle', 0.16, 0);
+    this.playTone(659.25, 880, 0.12, 'triangle', 0.18, 0.07);
+  }
+
   dispose(): void {
     this.music.dispose();
     try {

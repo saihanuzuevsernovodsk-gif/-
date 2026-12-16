@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { BuiltCarRig } from './carMesh';
 import type { TrackProjection, TrackSpline } from './trackMath';
-import type { CarSpec, InputState } from './types';
+import type { CarSpec, CheatState, ComputedCarPerf, InputState } from './types';
 
 export const SPEED_TO_KMH = 3.7;
 export const DRIFT_GRACE_SECONDS = 1.75;
@@ -11,6 +11,7 @@ export interface CarEntity {
   name: string;
   isPlayer: boolean;
   spec: CarSpec;
+  perf?: ComputedCarPerf;
   color: string;
   rig: BuiltCarRig;
 
@@ -97,6 +98,7 @@ export function createCarEntity(params: {
   name: string;
   isPlayer: boolean;
   spec: CarSpec;
+  perf?: ComputedCarPerf;
   color: string;
   rig: BuiltCarRig;
   aiIndex?: number;
@@ -107,6 +109,7 @@ export function createCarEntity(params: {
     name: params.name,
     isPlayer: params.isPlayer,
     spec: params.spec,
+    perf: params.perf,
     color: params.color,
     rig: params.rig,
     x: 0,
@@ -225,6 +228,7 @@ export function stepCarPhysics(
   raceTime: number,
   totalLaps: number,
   speedScale = 1,
+  cheats?: CheatState | null,
 ): StepEvents {
   const events: StepEvents = {
     wallImpact: null,
@@ -237,7 +241,13 @@ export function stepCarPhysics(
     raceFinished: false,
   };
 
-  const p = car.spec.physics;
+  const p = car.perf?.physics ?? car.spec.physics;
+  const activeCheats = car.isPlayer && cheats ? cheats : null;
+  const cheatSpeed = activeCheats ? Math.max(1, activeCheats.speedMultiplier) : 1;
+  const driftCheatMult = activeCheats ? Math.max(1, activeCheats.driftScoreMult) : 1;
+  const nitroPowerMult = car.perf?.nitroPowerMult ?? 1;
+  const nitroDrainMult = car.perf?.nitroDrainMult ?? 1;
+  const slipBonus = (car.perf?.maxSafeSlipBonus ?? 0) + (activeCheats?.autoDrift ? 0.28 : 0);
   const isAnalog = input.steerAxis !== null && input.steerAxis !== undefined;
   let rawSteer = 0;
   if (isAnalog) {
@@ -266,10 +276,15 @@ export function stepCarPhysics(
   const absSlip = Math.abs(slipAngle);
 
   // Nitro boost handling
+  if (activeCheats?.infiniteNitro) {
+    car.nitro = 100;
+  }
   const wantsBoost = input.nitro && car.nitro > 1.5 && (input.throttle || vForward > 8) && !input.brake;
   car.isBoosting = wantsBoost;
   if (wantsBoost) {
-    car.nitro = Math.max(0, car.nitro - 30 * dt);
+    if (!activeCheats?.infiniteNitro) {
+      car.nitro = Math.max(0, car.nitro - 30 * nitroDrainMult * dt);
+    }
   } else {
     // Slow trickle regen so players are never completely stranded
     car.nitro = Math.min(100, car.nitro + 1.4 * dt);
@@ -277,27 +292,31 @@ export function stepCarPhysics(
 
   // Drift engagement factor (0 = planted grip, 1 = full controllable drift)
   const handbrakeSlide = input.handbrake && speed > 10;
-  const powerSlide = Math.abs(car.steerSmooth) > 0.62 && speed > 20 && (input.throttle || wantsBoost);
-  const targetDrift = handbrakeSlide ? 1.0 : absSlip > 0.22 || powerSlide ? 1.0 : 0.0;
+  const autoDrift = Boolean(activeCheats?.autoDrift);
+  const powerSlide =
+    Math.abs(car.steerSmooth) > (autoDrift ? 0.44 : 0.62) &&
+    speed > (autoDrift ? 14 : 20) &&
+    (input.throttle || wantsBoost);
+  const targetDrift = handbrakeSlide ? 1.0 : absSlip > (autoDrift ? 0.16 : 0.22) || powerSlide ? 1.0 : 0.0;
   // Recover grip briskly when straightening out so corner exits never feel icy/floaty
-  const driftLambda = targetDrift > car.driftFactor ? 7.8 : 6.4;
+  const driftLambda = targetDrift > car.driftFactor ? (autoDrift ? 9.8 : 7.8) : 6.4;
   car.driftFactor = THREE.MathUtils.damp(car.driftFactor, targetDrift, driftLambda, dt);
 
   // Steering & yaw dynamics with smooth anti-spin protection
   const speedFactor = THREE.MathUtils.clamp(speed / 8.5, 0, 1);
   const reverseSign = vForward < -1.0 ? -1 : 1;
-  const highSpeedScale = THREE.MathUtils.lerp(1.08, 0.8, THREE.MathUtils.clamp(speed / p.maxSpeed, 0, 1));
-  const handbrakeYawBoost = handbrakeSlide ? 1.38 : 1.0;
+  const highSpeedScale = THREE.MathUtils.lerp(1.08, 0.8, THREE.MathUtils.clamp(speed / (p.maxSpeed * cheatSpeed), 0, 1));
+  const handbrakeYawBoost = handbrakeSlide ? 1.38 : autoDrift ? 1.14 : 1.0;
 
   let targetYaw = car.steerSmooth * p.turnRate * speedFactor * reverseSign * highSpeedScale * handbrakeYawBoost;
 
   // Drift angle assist: nudge nose nicely into wide slide, prevent spinout, and settle cleanly on thumb release
+  const maxSafeSlip = (handbrakeSlide ? 0.9 : 0.78) + slipBonus;
   if (vForward > 3 && (car.driftFactor > 0.1 || absSlip > 0.14)) {
     const slipSign = Math.sign(slipAngle);
-    const maxSafeSlip = handbrakeSlide ? 0.9 : 0.78; // ~45-52 deg sweet spot
     const steeringDeeper = slipSign !== 0 && Math.sign(car.steerSmooth) === slipSign;
     if (absSlip > 0.5 && steeringDeeper) {
-      const excess = THREE.MathUtils.clamp((absSlip - 0.5) / (maxSafeSlip - 0.5), 0, 1);
+      const excess = THREE.MathUtils.clamp((absSlip - 0.5) / Math.max(0.2, maxSafeSlip - 0.5), 0, 1);
       targetYaw *= 1 - excess * 0.92;
     }
     if (absSlip > maxSafeSlip) {
@@ -322,18 +341,19 @@ export function stepCarPhysics(
   vRight = car.vx * nrx + car.vz * nrz;
 
   // Longitudinal forces (throttle, brake, reverse, nitro, drag)
-  const effectiveMax = p.maxSpeed * speedScale * (wantsBoost ? 1.26 : 1.0) * (car.onShoulder ? 0.86 : 1.0);
+  const boostTopMult = 1 + 0.26 * nitroPowerMult;
+  const effectiveMax = p.maxSpeed * speedScale * cheatSpeed * (wantsBoost ? boostTopMult : 1.0) * (car.onShoulder ? 0.86 : 1.0);
   let longAccel = 0;
   car.braking = false;
 
   if (input.throttle || wantsBoost) {
-    const boostMult = wantsBoost ? 1.62 : 1.0;
-    const speedRatio = THREE.MathUtils.clamp(vForward / effectiveMax, 0, 1.3);
+    const boostMult = wantsBoost ? 1 + 0.62 * nitroPowerMult : 1.0;
+    const speedRatio = THREE.MathUtils.clamp(vForward / Math.max(1, effectiveMax), 0, 1.3);
     const torqueCurve = Math.max(0.16, 1 - speedRatio * speedRatio * 0.72);
-    longAccel += p.accel * boostMult * torqueCurve;
+    longAccel += p.accel * cheatSpeed * boostMult * torqueCurve;
     // Extra forward drift compensation so wide drifts stay fast and exhilarating
     if (car.driftFactor > 0.25 && absSlip > 0.22) {
-      longAccel += p.accel * 0.22 * car.driftFactor;
+      longAccel += p.accel * cheatSpeed * (autoDrift ? 0.34 : 0.22) * car.driftFactor;
     }
   }
 
@@ -363,10 +383,11 @@ export function stepCarPhysics(
   if (vForward < -15) vForward = -15;
 
   // Lateral grip (sharp in grip, sweeping in drift, loose on handbrake, snappy straighten on release)
-  let latGrip = THREE.MathUtils.lerp(p.grip, p.driftGrip, car.driftFactor);
+  const driftGripEff = p.driftGrip * (autoDrift ? 0.82 : 1.0);
+  let latGrip = THREE.MathUtils.lerp(p.grip, driftGripEff, car.driftFactor);
   if (handbrakeSlide) latGrip = Math.min(latGrip, 0.9);
   else if (Math.abs(car.steerSmooth) < 0.14) latGrip = Math.max(latGrip, 4.6);
-  if (absSlip > (handbrakeSlide ? 0.9 : 0.78)) latGrip += 4.6;
+  if (absSlip > maxSafeSlip) latGrip += 4.6;
   if (car.onShoulder) latGrip *= 0.8;
   const prevVRight = vRight;
   vRight *= Math.exp(-latGrip * dt);
@@ -411,7 +432,7 @@ export function stepCarPhysics(
       car.vx -= (1 + restitution) * outwardSpeed * outNx;
       car.vz -= (1 + restitution) * outwardSpeed * outNz;
       const hard = outwardSpeed > 10.5;
-      const scrub = hard ? 0.82 : 0.96;
+      const scrub = activeCheats?.noWallSlow ? 0.995 : hard ? 0.82 : 0.96;
       car.vx *= scrub;
       car.vz *= scrub;
 
@@ -440,8 +461,9 @@ export function stepCarPhysics(
   car.slipAngle = car.speed > 2.2 ? Math.atan2(car.vRight, Math.abs(car.vForward) + 0.8) : 0;
 
   // Suspension body roll, pitch, backfire, wheel spin & authentic counter-steer visual
-  const targetRoll = THREE.MathUtils.clamp(-car.vRight * 0.0085 + car.steerSmooth * 0.022, -0.14, 0.14);
-  const targetPitch = THREE.MathUtils.clamp(longAccel * 0.0014, -0.055, 0.06);
+  const rollStiff = car.perf?.rollStiffness ?? 1;
+  const targetRoll = THREE.MathUtils.clamp((-car.vRight * 0.0085 + car.steerSmooth * 0.022) * rollStiff, -0.14, 0.14);
+  const targetPitch = THREE.MathUtils.clamp(longAccel * 0.0014 * rollStiff, -0.055, 0.06);
   car.roll = THREE.MathUtils.damp(car.roll, targetRoll, 9.5, dt);
   car.pitch = THREE.MathUtils.damp(car.pitch, targetPitch, 9.0, dt);
   const counterSteer = car.driftFactor * THREE.MathUtils.clamp(-car.slipAngle * 0.72, -0.46, 0.46);
@@ -449,22 +471,25 @@ export function stepCarPhysics(
   car.steerVisual = THREE.MathUtils.damp(car.steerVisual, targetSteerVis, 14, dt);
   car.wheelSpin -= (car.vForward / 0.35) * dt;
 
-  // Simulated 6-speed gearbox & backfire pop on upshift / lift-off
+  // Simulated 6/7-speed gearbox & backfire pop on upshift / lift-off
   const prevGear = car.gear;
-  const normSpeed = THREE.MathUtils.clamp(car.speed / (p.maxSpeed * 1.18), 0, 1);
-  const gearFloat = normSpeed * 5.2 + 1;
-  car.gear = Math.max(1, Math.min(6, Math.floor(gearFloat)));
-  const gearLow = (car.gear - 1) / 5.2;
-  const gearSpan = 1 / 5.2;
+  const maxGears = car.perf?.maxGears ?? 6;
+  const gearRange = maxGears - 0.8;
+  const normSpeed = THREE.MathUtils.clamp(car.speed / (p.maxSpeed * cheatSpeed * 1.18), 0, 1);
+  const gearFloat = normSpeed * gearRange + 1;
+  car.gear = Math.max(1, Math.min(maxGears, Math.floor(gearFloat)));
+  const gearLow = (car.gear - 1) / gearRange;
+  const gearSpan = 1 / gearRange;
   const rawRpm = car.speed < 1.2 && !input.throttle ? 0.16 : 0.24 + ((normSpeed - gearLow) / gearSpan) * 0.72;
   car.rpmRatio = THREE.MathUtils.damp(car.rpmRatio, THREE.MathUtils.clamp(rawRpm, 0.16, 0.99), 12, dt);
 
-  const liftedOff = car.prevThrottle && !input.throttle && car.speed > 26;
-  const upshifted = car.gear > prevGear && car.speed > 20;
+  const popBonus = car.perf?.popcornBonus ?? 0;
+  const liftedOff = car.prevThrottle && !input.throttle && car.speed > (26 - popBonus * 8);
+  const upshifted = car.gear > prevGear && car.speed > 18;
   if (liftedOff || upshifted) {
-    car.backfire = Math.max(car.backfire, upshifted ? 0.85 : 1.0);
+    car.backfire = Math.max(car.backfire, Math.min(1.35, (upshifted ? 0.85 : 1.0) + popBonus * 0.35));
   }
-  car.backfire = Math.max(0, car.backfire - dt * 5.5);
+  car.backfire = Math.max(0, car.backfire - dt * (5.5 - popBonus * 0.8));
   car.prevThrottle = input.throttle;
 
   // Wrong-way check
@@ -509,7 +534,7 @@ export function stepCarPhysics(
   const activelyDrifting = !car.finished && car.speed > 13 && angleDeg > 11.5 && forwardDot > 0.05;
   car.isDrifting = activelyDrifting;
 
-  if (events.wallImpact?.hard && car.pendingDriftScore > 0) {
+  if (events.wallImpact?.hard && !activeCheats?.godCombo && car.pendingDriftScore > 0) {
     car.pendingDriftScore = 0;
     car.driftMultiplier = 1;
     car.driftGrace = 0;
@@ -521,7 +546,7 @@ export function stepCarPhysics(
     if (car.driftSign !== 0 && car.driftSign !== curSign && car.pendingDriftScore > 180) {
       // Smooth left-to-right drift transition ("перекладка")!
       events.transitioned = true;
-      car.pendingDriftScore += 140;
+      car.pendingDriftScore += 140 * driftCheatMult;
       car.nitro = Math.min(100, car.nitro + 6 * p.nitroRate);
     }
     car.driftSign = curSign;
@@ -529,7 +554,7 @@ export function stepCarPhysics(
     car.driftDuration += dt;
 
     const rate = (angleDeg * 1.45 + car.speed * 1.05) * (car.onShoulder ? 0.6 : 1.0);
-    car.pendingDriftScore += rate * dt * 4.8;
+    car.pendingDriftScore += rate * dt * 4.8 * driftCheatMult;
 
     // Multiplier scales cleanly 1..5
     const nextMult =

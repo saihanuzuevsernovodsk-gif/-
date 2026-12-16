@@ -7,37 +7,43 @@ import {
   Minimize2,
   Music,
   SlidersHorizontal,
+  Terminal,
+  Trophy,
   Volume2,
   VolumeX,
   Wrench,
 } from 'lucide-react';
 import { useState } from 'react';
-import {
-  CAR_SPECS,
-  PAINT_FINISHES,
-  RIM_COLOR_OPTIONS,
-  RIM_STYLE_OPTIONS,
-  SPOILER_STYLE_OPTIONS,
-  TRACK_CONFIGS,
-  UNDERGLOW_OPTIONS,
-} from '../game/catalog';
+import { CAR_SPECS, PAINT_FINISHES, TRACK_CONFIGS } from '../game/catalog';
 import { getMusicTrackMeta } from '../game/music';
 import type {
   CarId,
   CarTuning,
+  CarUpgradeKey,
+  CarUpgrades,
+  ComputedCarPerf,
   GameMode,
   MusicTrackId,
   TouchControlScheme,
   TrackId,
   TrackRecord,
 } from '../game/types';
-import { formatRaceTime, formatScore } from './format';
+import { getCarClassColor } from '../game/upgrades';
+import { formatMoney, formatRaceTime, formatRp, formatScore } from './format';
+import { GarageTuningPanel } from './GarageTuningPanel';
 
 interface MenuOverlayProps {
   trackId: TrackId;
   carId: CarId;
   paintId: string;
   tuning: CarTuning;
+  upgrades: CarUpgrades;
+  perf: ComputedCarPerf;
+  credits: number;
+  ratingPoints: number;
+  playerRank: number;
+  freeUpgrades: boolean;
+  activeCheatCount: number;
   mode: GameMode;
   muted: boolean;
   musicEnabled: boolean;
@@ -52,6 +58,7 @@ interface MenuOverlayProps {
   onSelectCar: (id: CarId) => void;
   onSelectPaint: (id: string) => void;
   onUpdateTuning: (patch: Partial<CarTuning>) => void;
+  onBuyUpgrade: (key: CarUpgradeKey) => void;
   onSelectMode: (mode: GameMode) => void;
   onSelectTouchScheme: (scheme: TouchControlScheme) => void;
   onToggleAutoThrottle: () => void;
@@ -59,6 +66,8 @@ interface MenuOverlayProps {
   onToggleMusic: () => void;
   onStepMusicTrack: (dir: 1 | -1) => void;
   onToggleFullscreen: () => void;
+  onOpenLeaderboard: () => void;
+  onOpenCheats: () => void;
   onStart: () => void;
 }
 
@@ -73,6 +82,13 @@ export function MenuOverlay({
   carId,
   paintId,
   tuning,
+  upgrades,
+  perf,
+  credits,
+  ratingPoints,
+  playerRank,
+  freeUpgrades,
+  activeCheatCount,
   mode,
   muted,
   musicEnabled,
@@ -87,6 +103,7 @@ export function MenuOverlay({
   onSelectCar,
   onSelectPaint,
   onUpdateTuning,
+  onBuyUpgrade,
   onSelectMode,
   onSelectTouchScheme,
   onToggleAutoThrottle,
@@ -94,6 +111,8 @@ export function MenuOverlay({
   onToggleMusic,
   onStepMusicTrack,
   onToggleFullscreen,
+  onOpenLeaderboard,
+  onOpenCheats,
   onStart,
 }: MenuOverlayProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -154,8 +173,8 @@ export function MenuOverlay({
           </p>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <div className="hidden md:flex items-center gap-2 rounded-xl border border-white/14 bg-[#0E1116]/86 px-3.5 py-2.5 text-xs text-white/85 tabular-nums">
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden xl:flex items-center gap-2 rounded-xl border border-white/14 bg-[#0E1116]/86 px-3.5 py-2.5 text-xs text-white/85 tabular-nums">
             {record.bestDriftScore > 0 || record.bestRaceTime !== null ? (
               <>
                 <span className="text-white/58">Рекорд</span>
@@ -177,6 +196,19 @@ export function MenuOverlay({
               <span className="text-white/65">Рекорд трассы не установлен</span>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            title="Открыть рейтинг и таблицу рекордов"
+            className="flex h-11 items-center gap-1.5 rounded-xl border border-white/14 bg-[#0E1116]/88 px-2.5 text-xs text-white/90 tabular-nums transition-colors hover:bg-[#1A2029] hover:text-white active:scale-95 whitespace-nowrap sm:gap-2 sm:px-3.5"
+          >
+            <span className="font-semibold text-[#F5B038]">{formatMoney(credits)}</span>
+            <span aria-hidden="true" className="hidden text-white/30 sm:inline">·</span>
+            <span className="hidden font-semibold text-[#38BDF8] sm:inline">{formatRp(ratingPoints)}</span>
+            <span aria-hidden="true" className="hidden text-white/30 sm:inline">·</span>
+            <span className="hidden font-display text-sm font-bold text-white/90 sm:inline">#{playerRank}</span>
+          </button>
 
           {canFullscreen && (
             <button
@@ -208,7 +240,7 @@ export function MenuOverlay({
           <button
             type="button"
             onClick={handleToggleCollapse}
-            className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-lg border border-white/14 bg-[#0E1116]/90 px-3 text-xs font-medium text-white/84 transition-colors hover:bg-[#191F28] hover:text-white whitespace-nowrap shrink-0"
+            className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-lg border border-white/14 bg-[#0E1116]/90 px-3 text-xs font-medium text-white/84 transition-colors hover:bg-[#191F28] hover:text-white whitespace-nowrap shrink-0"
           >
             {collapsed ? (
               <>
@@ -227,7 +259,7 @@ export function MenuOverlay({
             <button
               type="button"
               onClick={handleToggleTuning}
-              className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`pointer-events-auto flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tuningOpen
                   ? 'border-[#F5B038]/65 bg-[#1B160D]/94 text-[#FCD34D]'
                   : 'border-white/14 bg-[#0E1116]/90 text-white/86 hover:bg-[#191F28] hover:text-white'
@@ -235,6 +267,11 @@ export function MenuOverlay({
             >
               <Wrench className="h-3.5 w-3.5" />
               <span>Тюнинг</span>
+              {perf.totalLevels > 0 && (
+                <span className="text-[11px] font-semibold text-[#F5B038] tabular-nums">
+                  {perf.totalLevels}/{perf.maxTotalLevels}
+                </span>
+              )}
               <span
                 aria-hidden="true"
                 className="ml-0.5 h-2.5 w-2.5 rounded-xs border border-white/40"
@@ -243,11 +280,38 @@ export function MenuOverlay({
             </button>
           )}
 
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={onOpenLeaderboard}
+              className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-lg border border-white/14 bg-[#0E1116]/90 px-3 text-xs font-medium text-white/86 transition-colors hover:bg-[#191F28] hover:text-white whitespace-nowrap shrink-0"
+            >
+              <Trophy className="h-3.5 w-3.5 text-[#F5B038]" />
+              <span>Рейтинг</span>
+            </button>
+          )}
+
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={onOpenCheats}
+              title="Чит-меню (F9)"
+              className={`pointer-events-auto flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeCheatCount > 0
+                  ? 'border-[#F5B038]/65 bg-[#1B160D]/94 text-[#FCD34D]'
+                  : 'border-white/14 bg-[#0E1116]/90 text-white/86 hover:bg-[#191F28] hover:text-white'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span>Читы{activeCheatCount > 0 ? ` · ${activeCheatCount}` : ''}</span>
+            </button>
+          )}
+
           {!collapsed && showTouchControls && (
             <button
               type="button"
               onClick={handleToggleControls}
-              className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`pointer-events-auto flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 controlsOpen
                   ? 'border-[#F5B038]/65 bg-[#1B160D]/94 text-[#FCD34D]'
                   : 'border-white/14 bg-[#0E1116]/90 text-white/84 hover:bg-[#191F28] hover:text-white'
@@ -259,7 +323,7 @@ export function MenuOverlay({
           )}
 
           {/* Compact soundtrack switcher */}
-          <div className="pointer-events-auto flex h-8 items-center rounded-lg border border-white/14 bg-[#0E1116]/90 text-xs shrink-0">
+          <div className="pointer-events-auto flex h-9 items-center rounded-lg border border-white/14 bg-[#0E1116]/90 text-xs shrink-0">
             <button
               type="button"
               onClick={() => onStepMusicTrack(-1)}
@@ -291,127 +355,20 @@ export function MenuOverlay({
           </div>
         </div>
 
-        {/* Compact garage tuning bar right above the dock */}
+        {/* Garage tuning & realistic performance upgrades panel */}
         {!collapsed && tuningOpen && (
-          <div className="pointer-events-auto mb-2 max-h-[38dvh] w-full max-w-[1160px] overflow-y-auto touch-pan-y rounded-xl border border-white/15 bg-[#0F131A]/95 px-3.5 py-2.5 text-xs shadow-[0_14px_40px_rgba(0,0,0,0.5)]">
-            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
-              {/* Paint finish */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-white/75 whitespace-nowrap">
-                  Цвет <span className="hidden sm:inline font-normal text-white/50">· {activePaint.name}</span>
-                </span>
-                <div className="flex items-center gap-1.5" role="group" aria-label="Цвет кузова">
-                  {PAINT_FINISHES.map((paint) => {
-                    const selected = paint.id === paintId;
-                    return (
-                      <button
-                        key={paint.id}
-                        type="button"
-                        onClick={() => onSelectPaint(paint.id)}
-                        aria-label={`Цвет ${paint.name}`}
-                        title={paint.name}
-                        className={`h-7 w-7 rounded-md border transition-transform ${
-                          selected
-                            ? 'scale-110 border-white ring-2 ring-white/45'
-                            : 'border-white/25 hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: paint.hex }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Rims style + color */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-white/75 whitespace-nowrap">Диски</span>
-                <div className="flex items-center gap-1 rounded-lg bg-[#181E28] p-1">
-                  {RIM_STYLE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onUpdateTuning({ rimStyle: opt.id })}
-                      className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                        tuning.rimStyle === opt.id
-                          ? 'bg-[#F4F5F7] text-[#101318]'
-                          : 'text-white/72 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5" role="group" aria-label="Цвет дисков">
-                  {RIM_COLOR_OPTIONS.map((rc) => {
-                    const selected = tuning.rimColorId === rc.id;
-                    return (
-                      <button
-                        key={rc.id}
-                        type="button"
-                        onClick={() => onUpdateTuning({ rimColorId: rc.id })}
-                        aria-label={`Диски: ${rc.name}`}
-                        title={rc.name}
-                        className={`h-6 w-6 rounded-full border transition-transform ${
-                          selected
-                            ? 'scale-110 border-white ring-2 ring-white/45'
-                            : 'border-white/28 hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: rc.hex }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Spoiler */}
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-white/75 whitespace-nowrap">Спойлер</span>
-                <div className="flex items-center gap-1 rounded-lg bg-[#181E28] p-1">
-                  {SPOILER_STYLE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onUpdateTuning({ spoilerStyle: opt.id })}
-                      className={`h-7 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                        tuning.spoilerStyle === opt.id
-                          ? 'bg-[#F4F5F7] text-[#101318]'
-                          : 'text-white/72 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Underglow */}
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-white/75 whitespace-nowrap">Неон</span>
-                <div className="flex items-center gap-1.5" role="group" aria-label="Неоновая подсветка">
-                  {UNDERGLOW_OPTIONS.map((ug) => {
-                    const selected = tuning.underglowId === ug.id;
-                    return (
-                      <button
-                        key={ug.id}
-                        type="button"
-                        onClick={() => onUpdateTuning({ underglowId: ug.id })}
-                        aria-label={`Неон: ${ug.name}`}
-                        title={ug.name}
-                        className={`flex h-6 w-6 items-center justify-center rounded-md border text-[10px] font-bold transition-transform ${
-                          selected
-                            ? 'scale-110 border-white ring-2 ring-white/45'
-                            : 'border-white/25 hover:scale-105'
-                        } ${ug.hex === null ? 'bg-[#181E28] text-white/65' : ''}`}
-                        style={ug.hex ? { backgroundColor: ug.hex } : undefined}
-                      >
-                        {ug.hex === null ? '×' : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
+          <GarageTuningPanel
+            car={activeCar}
+            paintId={paintId}
+            tuning={tuning}
+            upgrades={upgrades}
+            perf={perf}
+            credits={credits}
+            freeUpgrades={freeUpgrades}
+            onSelectPaint={onSelectPaint}
+            onUpdateTuning={onUpdateTuning}
+            onBuyUpgrade={onBuyUpgrade}
+          />
         )}
 
         {/* Optional compact touch-control settings bar right above the dock */}
@@ -491,12 +448,23 @@ export function MenuOverlay({
             {/* Car selector (6 real-world cars, swipeable on narrow screens) */}
             <div className="min-w-0 lg:border-r lg:border-white/10 lg:px-5 lg:py-4">
               <div className="mb-1.5 flex items-baseline justify-between gap-2 text-xs [@media(max-height:480px)]:mb-1">
-                <span className="truncate font-semibold text-white/92">{activeCar.name}</span>
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span
+                    className="font-display text-sm font-bold shrink-0 tabular-nums"
+                    style={{ color: getCarClassColor(perf.carClass) }}
+                  >
+                    {perf.carClass} {perf.rating}
+                  </span>
+                  <span className="truncate font-semibold text-white/92">{activeCar.name}</span>
+                </span>
                 <span className="truncate text-white/60 tabular-nums shrink-0 [@media(max-height:480px)]:hidden">
                   <span className="hidden sm:inline">
                     {activeCar.year} · {activeCar.engine} ·{' '}
                   </span>
-                  {activeCar.powerHp} л.с. · {activeCar.drivetrain}
+                  <span className={perf.powerHp > activeCar.powerHp ? 'font-semibold text-[#F5B038]' : ''}>
+                    {perf.powerHp} л.с.
+                  </span>{' '}
+                  · {activeCar.drivetrain}
                 </span>
               </div>
               <div className="flex gap-1 overflow-x-auto no-scrollbar touch-pan-x snap-x rounded-xl bg-[#161B23] p-1">

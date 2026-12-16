@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Music } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Music, Terminal, Trophy } from 'lucide-react';
 import { getMusicTrackMeta } from '../game/music';
 import type {
   GraphicsQuality,
@@ -7,7 +7,7 @@ import type {
   TouchControlScheme,
   TrackConfig,
 } from '../game/types';
-import { formatPlace, formatRaceTime, formatScore } from './format';
+import { formatMoney, formatPlace, formatRaceTime, formatScore, formatSignedRp } from './format';
 
 const SCHEME_OPTIONS: Array<{ id: TouchControlScheme; label: string }> = [
   { id: 'slider', label: 'Слайдер' },
@@ -26,6 +26,7 @@ interface PauseModalProps {
   showTouchControls: boolean;
   touchScheme: TouchControlScheme;
   autoThrottle: boolean;
+  activeCheatCount: number;
   onResume: () => void;
   onRestart: () => void;
   onToggleCamera: () => void;
@@ -33,6 +34,7 @@ interface PauseModalProps {
   onToggleMusic: () => void;
   onStepMusicTrack: (dir: 1 | -1) => void;
   onToggleGraphics: () => void;
+  onOpenCheats: () => void;
   onSelectTouchScheme: (scheme: TouchControlScheme) => void;
   onToggleAutoThrottle: () => void;
   onToggleTouchControls: () => void;
@@ -50,6 +52,7 @@ export function PauseModal({
   showTouchControls,
   touchScheme,
   autoThrottle,
+  activeCheatCount,
   onResume,
   onRestart,
   onToggleCamera,
@@ -57,6 +60,7 @@ export function PauseModal({
   onToggleMusic,
   onStepMusicTrack,
   onToggleGraphics,
+  onOpenCheats,
   onSelectTouchScheme,
   onToggleAutoThrottle,
   onToggleTouchControls,
@@ -182,13 +186,27 @@ export function PauseModal({
               Звук: {muted ? 'Выкл' : 'Вкл'}
             </button>
           </div>
-          <button
-            type="button"
-            onClick={onToggleGraphics}
-            className="flex h-10 items-center justify-center rounded-xl border border-white/14 bg-[#171C24] px-3 text-xs font-semibold text-white/85 transition-colors hover:bg-[#202733] whitespace-nowrap"
-          >
-            Графика: {graphicsQuality === 'ultra' ? 'Ультра' : 'Стандарт'}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onToggleGraphics}
+              className="flex h-10 items-center justify-center rounded-xl border border-white/14 bg-[#171C24] px-3 text-xs font-semibold text-white/85 transition-colors hover:bg-[#202733] whitespace-nowrap"
+            >
+              Графика: {graphicsQuality === 'ultra' ? 'Ультра' : 'Стандарт'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCheats}
+              className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeCheatCount > 0
+                  ? 'border-[#F5B038]/55 bg-[#1E180D] text-[#FCD34D] hover:bg-[#282012]'
+                  : 'border-white/14 bg-[#171C24] text-white/85 hover:bg-[#202733]'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5 shrink-0" />
+              <span>Чит-меню{activeCheatCount > 0 ? ` · ${activeCheatCount}` : ''}</span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={onMenu}
@@ -207,10 +225,18 @@ interface FinishModalProps {
   track: TrackConfig;
   carName: string;
   onRestart: () => void;
+  onOpenLeaderboard: () => void;
   onMenu: () => void;
 }
 
-export function FinishModal({ hud, track, carName, onRestart, onMenu }: FinishModalProps) {
+export function FinishModal({
+  hud,
+  track,
+  carName,
+  onRestart,
+  onOpenLeaderboard,
+  onMenu,
+}: FinishModalProps) {
   const playerStanding = hud.standings.find((s) => s.isPlayer);
   const headline =
     hud.mode === 'race' && playerStanding
@@ -278,6 +304,27 @@ export function FinishModal({ hud, track, carName, onRestart, onMenu }: FinishMo
           </div>
         </div>
 
+        {/* Race rewards strip */}
+        {hud.lastReward && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 py-2.5 text-xs tabular-nums">
+            <span className="text-white/62">
+              Награда за заезд
+              {hud.lastReward.cheated && (
+                <span className="ml-1.5 text-[#F5B038]/85">· с читами</span>
+              )}
+            </span>
+            <span className="flex items-center gap-2 font-semibold">
+              <span className="text-[#4ADE80]">+{formatMoney(hud.lastReward.creditsEarned)}</span>
+              <span aria-hidden="true" className="text-white/30">·</span>
+              <span
+                className={hud.lastReward.rpDelta >= 0 ? 'text-[#38BDF8]' : 'text-[#F87171]'}
+              >
+                {formatSignedRp(hud.lastReward.rpDelta)}
+              </span>
+            </span>
+          </div>
+        )}
+
         {/* Race standings table */}
         {hud.mode === 'race' && hud.standings.length > 0 && (
           <div className="mt-3.5 overflow-hidden rounded-xl border border-white/10">
@@ -320,7 +367,15 @@ export function FinishModal({ hud, track, carName, onRestart, onMenu }: FinishMo
           </div>
         )}
 
-        <div className="mt-5 flex items-center justify-end gap-3">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-white/14 bg-[#171C24] px-4 text-sm font-semibold text-white/88 transition-colors hover:bg-[#202733] whitespace-nowrap sm:mr-auto"
+          >
+            <Trophy className="h-4 w-4 text-[#F5B038] shrink-0" />
+            <span>Рейтинг</span>
+          </button>
           <button
             type="button"
             onClick={onMenu}

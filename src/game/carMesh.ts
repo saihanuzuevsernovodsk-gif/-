@@ -37,6 +37,7 @@ export interface BuiltCarRig {
   }) => void;
   setPaint: (paint: PaintFinish) => void;
   setTuning: (tuning: CarTuning) => void;
+  setRideDrop: (drop: number) => void;
   setNightMode: (isNight: boolean) => void;
   dispose: () => void;
 }
@@ -2053,6 +2054,7 @@ export function buildCarRig(
   root.add(brakePool);
 
   let isNight = false;
+  let rideDrop = 0;
   let activeUnderglowHex: string | null = getUnderglow(initialTuning.underglowId).hex;
 
   const refreshLightingState = () => {
@@ -2107,7 +2109,7 @@ export function buildCarRig(
     updateVisuals: ({ steerVisual, wheelSpin, roll, pitch, braking, drifting, boosting, backfire, time }) => {
       body.rotation.z = roll;
       body.rotation.x = pitch;
-      body.position.y = Math.abs(roll) * 0.1;
+      body.position.y = -rideDrop + Math.abs(roll) * 0.1;
       frontLeftPivot.rotation.y = steerVisual;
       frontRightPivot.rotation.y = steerVisual;
       for (let i = 0; i < 4; i++) {
@@ -2158,6 +2160,10 @@ export function buildCarRig(
       applySpoiler(tuning.spoilerStyle);
       activeUnderglowHex = getUnderglow(tuning.underglowId).hex;
       refreshLightingState();
+    },
+    setRideDrop: (drop: number) => {
+      rideDrop = Math.max(0, Math.min(0.08, drop));
+      body.position.y = -rideDrop;
     },
     setNightMode: (night: boolean) => {
       if (isNight === night) return;

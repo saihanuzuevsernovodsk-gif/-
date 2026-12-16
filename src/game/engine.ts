@@ -34,6 +34,9 @@ import type {
   CameraMode,
   CarId,
   CarTuning,
+  CarUpgrades,
+  CheatState,
+  ComputedCarPerf,
   DriftCallout,
   DriftRank,
   GameMode,
@@ -43,10 +46,12 @@ import type {
   InputState,
   MinimapCar,
   MusicTrackId,
+  RaceRewardSummary,
   StandingEntry,
   TrackConfig,
   TrackId,
 } from './types';
+import { computeUpgradedCar, countActiveCheats, createDefaultCheats, createEmptyUpgrades } from './upgrades';
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -68,10 +73,15 @@ export interface EngineCallbacks {
   onRaceComplete: (result: {
     trackId: TrackId;
     mode: GameMode;
+    carId: CarId;
     driftScore: number;
+    bestCombo: number;
+    clipsHit: number;
     raceTime: number;
+    position: number;
     rank: DriftRank;
-  }) => { isNewBestScore: boolean; isNewBestTime: boolean };
+    cheated: boolean;
+  }) => RaceRewardSummary;
   onCameraChanged: (mode: CameraMode) => void;
   onMuteChanged: (muted: boolean) => void;
   onContextError: () => void;
@@ -203,6 +213,10 @@ export class DriftGameEngine {
   private carId: CarId;
   private paintId: string;
   private tuning: CarTuning;
+  private upgrades: CarUpgrades = createEmptyUpgrades();
+  private playerPerf: ComputedCarPerf;
+  private cheats: CheatState = createDefaultCheats();
+  private cheatsUsedThisRun = false;
   private mode: GameMode;
   private cameraMode: CameraMode;
   private muted: boolean;
@@ -264,6 +278,7 @@ export class DriftGameEngine {
   private isNewBestScore = false;
   private isNewBestTime = false;
   private finishRank: DriftRank = 'C';
+  private lastReward: RaceRewardSummary | null = null;
   private clipFlashTimers = new Map<number, number>();
   private reducedMotion = false;
   private smoothBoost = 0;
@@ -277,6 +292,7 @@ export class DriftGameEngine {
       carId: CarId;
       paintId: string;
       tuning: CarTuning;
+      upgrades: CarUpgrades;
       mode: GameMode;
       cameraMode: CameraMode;
       muted: boolean;
@@ -293,6 +309,8 @@ export class DriftGameEngine {
     this.carId = initial.carId;
     this.paintId = initial.paintId;
     this.tuning = { ...initial.tuning };
+    this.upgrades = { ...initial.upgrades };
+    this.playerPerf = computeUpgradedCar(getCarSpec(initial.carId), this.upgrades);
     this.mode = initial.mode;
     this.cameraMode = initial.cameraMode;
     this.muted = initial.muted;
@@ -551,6 +569,10 @@ export class DriftGameEngine {
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      return;
+    }
     this.audio.unlock();
     const code = e.code;
     if (
@@ -677,14 +699,17 @@ export class DriftGameEngine {
 
     const isNight = Boolean(this.trackConfig.theme.isNight);
     const playerSpec = getCarSpec(this.carId);
+    this.playerPerf = computeUpgradedCar(playerSpec, this.upgrades);
     const playerPaint = getPaintFinish(this.paintId);
     const playerRig = buildCarRig(playerSpec, playerPaint, this.tuning);
     playerRig.setNightMode(isNight);
+    playerRig.setRideDrop(this.playerPerf.rideDrop);
     this.player = createCarEntity({
       id: 'player',
       name: 'Вы',
       isPlayer: true,
       spec: playerSpec,
+      perf: this.playerPerf,
       color: playerPaint.hex,
       rig: playerRig,
     });
@@ -1296,7 +1321,7 @@ export class DriftGameEngine {
         throttle: rev,
         engineTone: this.player.spec.engineTone,
         engineKind: this.player.spec.engineKind,
-        isTurbo: this.player.spec.id !== 'ae86' && this.player.spec.id !== 'm3e46',
+        isTurbo: this.playerPerf.isTurbo,
         driftIntensity: 0,
         onShoulder: false,
         isWet,
@@ -1316,16 +1341,22 @@ export class DriftGameEngine {
     }
 
     if (this.phase === 'racing' || this.phase === 'finished') {
+      const activeCheatCount = countActiveCheats(this.cheats);
+      if (this.phase === 'racing' && activeCheatCount > 0) {
+        this.cheatsUsedThisRun = true;
+      }
+      const simDt = this.phase === 'racing' && this.cheats.slowMotion ? dt * 0.55 : dt;
+
       if (this.phase === 'racing') {
-        this.raceTime += dt;
+        this.raceTime += simDt;
         // Dim start lights 2.5s after launch
         if (this.raceTime > 2.5 && this.raceTime < 2.7) {
           this.setStartLamps(0, false);
         }
       }
 
-      const subSteps = dt > 0.025 ? 2 : 1;
-      const subDt = dt / subSteps;
+      const subSteps = simDt > 0.025 ? 2 : 1;
+      const subDt = simDt / subSteps;
 
       for (let step = 0; step < subSteps; step++) {
         // Player input (or gentle AI coast after crossing finish)
@@ -1353,11 +1384,24 @@ export class DriftGameEngine {
           this.raceTime,
           totalLaps,
           this.phase === 'finished' ? 0.55 : 1.0,
+          this.phase === 'racing' ? this.cheats : null,
         );
         this.handlePlayerEvents(pEvents, totalLaps);
 
         if (this.mode === 'race') {
+          const frozen = this.phase === 'racing' && this.cheats.freezeRivals;
           for (const rival of this.rivals) {
+            if (frozen) {
+              const damp = Math.exp(-12 * subDt);
+              rival.vx *= damp;
+              rival.vz *= damp;
+              rival.speed = Math.hypot(rival.vx, rival.vz);
+              rival.vForward = 0;
+              rival.vRight = 0;
+              rival.isDrifting = false;
+              rival.isBoosting = false;
+              continue;
+            }
             const { speedScale } = computeAiInput(
               rival,
               this.spline,
@@ -1440,10 +1484,11 @@ export class DriftGameEngine {
       this.updatePlayerDynamicLights();
       this.updateRaceCamera(dt);
 
-      const speedRatio = THREE.MathUtils.clamp(p.speed / p.spec.physics.maxSpeed, 0, 1.2);
+      const effMaxSpeed = this.playerPerf.physics.maxSpeed * Math.max(1, this.cheats.speedMultiplier);
+      const speedRatio = THREE.MathUtils.clamp(p.speed / effMaxSpeed, 0, 1.2);
       this.updatePostUniforms(dt, speedRatio, p.isBoosting);
 
-      const isTurbo = p.spec.id !== 'ae86' && p.spec.id !== 'm3e46';
+      const isTurbo = this.playerPerf.isTurbo;
       const popped = p.backfire > 0.55 && this.prevBackfire <= 0.55;
       if (this.phase === 'racing') {
         if (popped) {
@@ -1519,28 +1564,43 @@ export class DriftGameEngine {
       this.emitHud();
     }
     if (ev.raceFinished && this.phase === 'racing') {
-      // Bank any trailing combo
-      if (this.player.pendingDriftScore > 0) {
-        const extra = Math.round(this.player.pendingDriftScore * this.player.driftMultiplier);
-        this.player.totalDriftScore += extra;
-        this.player.bestCombo = Math.max(this.player.bestCombo, extra);
-        this.player.pendingDriftScore = 0;
-        this.player.driftMultiplier = 1;
-      }
-      this.phase = 'finished';
-      this.finishRank = this.computeRank(this.player.totalDriftScore);
-      const res = this.callbacks.onRaceComplete({
-        trackId: this.trackConfig.id,
-        mode: this.mode,
-        driftScore: this.player.totalDriftScore,
-        raceTime: this.player.finishTime,
-        rank: this.finishRank,
-      });
-      this.isNewBestScore = res.isNewBestScore;
-      this.isNewBestTime = res.isNewBestTime;
-      this.audio.playFinish();
-      this.emitHud();
+      this.finishPlayerRace();
     }
+  }
+
+  private finishPlayerRace(): void {
+    // Bank any trailing combo
+    if (this.player.pendingDriftScore > 0) {
+      const extra = Math.round(this.player.pendingDriftScore * this.player.driftMultiplier);
+      this.player.totalDriftScore += extra;
+      this.player.bestCombo = Math.max(this.player.bestCombo, extra);
+      this.player.pendingDriftScore = 0;
+      this.player.driftMultiplier = 1;
+    }
+    this.phase = 'finished';
+    this.finishRank = this.computeRank(this.player.totalDriftScore);
+    const active = this.activeCars();
+    let position = 1;
+    for (const c of active) {
+      if (!c.isPlayer && c.totalProgress > this.player.totalProgress) position++;
+    }
+    const res = this.callbacks.onRaceComplete({
+      trackId: this.trackConfig.id,
+      mode: this.mode,
+      carId: this.carId,
+      driftScore: this.player.totalDriftScore,
+      bestCombo: this.player.bestCombo,
+      clipsHit: this.player.clipsHit,
+      raceTime: this.player.finishTime || this.raceTime,
+      position,
+      rank: this.finishRank,
+      cheated: this.cheatsUsedThisRun || countActiveCheats(this.cheats) > 0,
+    });
+    this.isNewBestScore = res.isNewBestScore;
+    this.isNewBestTime = res.isNewBestTime;
+    this.lastReward = res;
+    this.audio.playFinish();
+    this.emitHud();
   }
 
   private buildStandings(): StandingEntry[] {
@@ -1619,6 +1679,7 @@ export class DriftGameEngine {
       rank: this.phase === 'finished' ? this.finishRank : this.computeRank(this.player.totalDriftScore),
       isNewBestScore: this.isNewBestScore,
       isNewBestTime: this.isNewBestTime,
+      lastReward: this.lastReward,
     });
   }
 
@@ -1686,16 +1747,133 @@ export class DriftGameEngine {
     }
   }
 
-  setCar(carId: CarId, paintId: string, tuning?: CarTuning): void {
+  setCar(carId: CarId, paintId: string, tuning?: CarTuning, upgrades?: CarUpgrades): void {
     this.carId = carId;
     this.paintId = paintId;
     if (tuning) this.tuning = { ...tuning };
+    if (upgrades) this.upgrades = { ...upgrades };
     this.rebuildCars();
     if (this.phase === 'menu') {
       this.enterMenuPose(false);
     } else {
       this.startRace();
     }
+  }
+
+  setUpgrades(upgrades: CarUpgrades, playSfx = false): void {
+    this.upgrades = { ...upgrades };
+    if (this.player) {
+      this.playerPerf = computeUpgradedCar(this.player.spec, this.upgrades);
+      this.player.perf = this.playerPerf;
+      this.player.rig.setRideDrop(this.playerPerf.rideDrop);
+    }
+    if (playSfx) {
+      this.audio.unlock();
+      this.audio.playUpgrade();
+    }
+  }
+
+  setCheats(cheats: CheatState): void {
+    this.cheats = { ...cheats };
+    if ((this.phase === 'racing' || this.phase === 'paused') && countActiveCheats(this.cheats) > 0) {
+      this.cheatsUsedThisRun = true;
+    }
+    if (this.player && this.cheats.infiniteNitro) {
+      this.player.nitro = 100;
+    }
+  }
+
+  cheatBoostForward(distanceMeters = 150): void {
+    if (this.phase !== 'racing' && this.phase !== 'paused') return;
+    this.cheatsUsedThisRun = true;
+    const p = this.player;
+    const len = this.spline.totalLength;
+    const prevFrac = p.s / len;
+    const jump = Math.min(distanceMeters, len * 0.45);
+    const nextS = (p.s + jump) % len;
+    const nextFrac = nextS / len;
+    const keepSpeed = Math.max(p.speed, this.playerPerf.physics.maxSpeed * 0.72);
+
+    this.effects.breakSkid('player-L');
+    this.effects.breakSkid('player-R');
+    this.effects.breakTailTrail('player-tailL');
+    this.effects.breakTailTrail('player-tailR');
+    placeCarOnTrack(p, this.spline, nextS, 0);
+    const fx = -Math.sin(p.heading);
+    const fz = -Math.cos(p.heading);
+    p.vx = fx * keepSpeed;
+    p.vz = fz * keepSpeed;
+    p.speed = keepSpeed;
+    p.vForward = keepSpeed;
+
+    // Advance passed checkpoints along the jumped segment without skipping lap 1 from the start grid
+    const startedBehindLine = p.lap === 1 && p.checkpoint === 0 && prevFrac > 0.82;
+    const wrapped = nextFrac < prevFrac;
+    const crossed = (mark: number) =>
+      wrapped ? prevFrac < mark || nextFrac >= mark : prevFrac < mark && nextFrac >= mark;
+
+    if (startedBehindLine) {
+      if (wrapped) {
+        if (nextFrac >= 0.22) p.checkpoint = 1;
+        if (nextFrac >= 0.45) p.checkpoint = 2;
+        if (nextFrac >= 0.7) p.checkpoint = 3;
+      }
+    } else {
+      if (p.checkpoint === 0 && crossed(0.22)) p.checkpoint = 1;
+      if (p.checkpoint === 1 && crossed(0.45)) p.checkpoint = 2;
+      if (p.checkpoint === 2 && crossed(0.7)) p.checkpoint = 3;
+      if (wrapped && p.checkpoint >= 3) {
+        const totalLaps = this.mode === 'race' ? this.trackConfig.lapsRace : this.trackConfig.lapsDrift;
+        p.checkpoint = 0;
+        p.hitClipsThisLap.clear();
+        if (p.lap >= totalLaps) {
+          p.finished = true;
+          p.finishTime = Math.max(1, this.raceTime);
+          p.totalProgress = totalLaps * len + (10000 - p.finishTime);
+          this.finishPlayerRace();
+          return;
+        }
+        p.lap += 1;
+      }
+    }
+    p.totalProgress =
+      p.lap === 1 && p.checkpoint === 0 && nextFrac > 0.82
+        ? p.s - len
+        : (p.lap - 1) * len + p.s;
+    this.camHeading = p.heading;
+    this.updateRaceCamera(0.016, true);
+    this.pushCallout(`Рывок +${Math.round(jump)} м`, 'bonus');
+    this.emitHud();
+  }
+
+  cheatAddDrift(points = 10000): void {
+    if (this.phase !== 'racing' && this.phase !== 'paused') return;
+    this.cheatsUsedThisRun = true;
+    this.player.totalDriftScore += Math.round(points);
+    this.player.bestCombo = Math.max(this.player.bestCombo, Math.round(points));
+    this.pushCallout(`+${Math.round(points).toLocaleString('ru-RU')}`, 'bonus', 'Чит-бонус');
+    this.emitHud();
+  }
+
+  cheatInstantWin(): void {
+    if (this.phase !== 'racing' && this.phase !== 'paused') return;
+    this.cheatsUsedThisRun = true;
+    const totalLaps = this.mode === 'race' ? this.trackConfig.lapsRace : this.trackConfig.lapsDrift;
+    const totalDist = totalLaps * this.spline.totalLength;
+    const finishTime = Math.max(12, this.raceTime);
+    this.player.lap = totalLaps;
+    this.player.checkpoint = 3;
+    this.player.finished = true;
+    this.player.finishTime = finishTime;
+    this.player.totalProgress = totalDist + (10000 - finishTime);
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      if (r.totalProgress >= this.player.totalProgress) {
+        r.finishTime = finishTime + 1.8 + i * 1.4;
+        r.totalProgress = totalDist + (10000 - r.finishTime);
+      }
+    }
+    this.finishPlayerRace();
   }
 
   setPaint(paintId: string): void {
@@ -1775,6 +1953,8 @@ export class DriftGameEngine {
     this.menuDragPointerId = null;
     this.prevThrottle = false;
     this.prevBackfire = 0;
+    this.cheatsUsedThisRun = countActiveCheats(this.cheats) > 0;
+    this.lastReward = null;
     this.positionStartingGrid();
     this.phase = 'countdown';
     this.countdownTimer = 2.95;
